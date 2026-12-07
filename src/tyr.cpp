@@ -18,6 +18,16 @@ namespace {
 
 const int MAX_DEPTH = 4;
 
+/* With `contractr.tyr.widen_lists`, how much of a large list is described.
+ * The rest gets the open tail `any`: a larger type that still contains the
+ * value. Without limits, a large list of R's own (the Rd database) has a type
+ * of a megabyte. */
+bool widen_lists = false;
+const int MAX_FIELDS = 50;               /* named fields */
+const int MAX_SCAN = 10000;              /* elements examined */
+const std::size_t MAX_LOOSE = 20;        /* types of unnamed elements */
+const std::size_t MAX_LIST_CHARS = 2000; /* beyond, the list is `{ any }` */
+
 /* The type of a value gives the mode that the value has. For example, the
  * type of a double vector uses the mode `DBL`. `DBL <= dbl` is correct. Thus
  * the type also agrees with the larger type `dbl` that authors usually write. */
@@ -151,12 +161,17 @@ std::string infer_list(SEXP value, int depth) {
     std::vector<std::string> fields;
     std::vector<std::string> loose;
     bool opaque = false;
+    bool widened = widen_lists && n > MAX_SCAN;
 
-    for (int i = 0; i < n; ++i) {
-        std::string element = infer(VECTOR_ELT(value, i), depth + 1);
+    for (int i = 0; i < n && !(widen_lists && i >= MAX_SCAN); ++i) {
         std::string name;
         if (has_names && STRING_ELT(names, i) != NA_STRING)
             name = CHAR(STRING_ELT(names, i));
+        if (widen_lists && !name.empty() && fields.size() >= MAX_FIELDS) {
+            widened = true;
+            continue;
+        }
+        std::string element = infer(VECTOR_ELT(value, i), depth + 1);
         if (name.empty()) {
             loose.push_back(element);
         } else if (is_identifier(name)) {
@@ -169,6 +184,8 @@ std::string infer_list(SEXP value, int depth) {
 
     std::sort(loose.begin(), loose.end());
     loose.erase(std::unique(loose.begin(), loose.end()), loose.end());
+    if (widened || (widen_lists && loose.size() > MAX_LOOSE))
+        loose.assign(1, "any");
 
     std::string result = "{ ";
     for (std::size_t i = 0; i < fields.size(); ++i) {
@@ -226,14 +243,23 @@ std::string infer(SEXP value, int depth) {
     case STRSXP:
     case RAWSXP:
         return decorate(value, infer_atomic(value), false, depth);
-    case VECSXP:
-        return decorate(value, infer_list(value, depth), true, depth);
+    case VECSXP: {
+        std::string list = infer_list(value, depth);
+        if (widen_lists && list.size() > MAX_LIST_CHARS)
+            list = "{ any }";
+        return decorate(value, list, true, depth);
+    }
     default:
         return "any";
     }
 }
 
 } // namespace
+
+SEXP r_tyr_widen_lists(SEXP on) {
+    widen_lists = Rf_asLogical(on) == TRUE;
+    return R_NilValue;
+}
 
 std::string tyr_infer_type(SEXP value) {
     return infer(value, 0);

@@ -25,6 +25,7 @@ SEXP r_tyr_args(SEXP fun, SEXP rho);
 SEXP r_tyr_peek(SEXP promise);
 SEXP r_tyr_forced_type(SEXP promise);
 SEXP r_tyr_contracts_enabled();
+SEXP r_tyr_widen_lists(SEXP on);
 SEXP r_tyr_record(SEXP r_call_id,
                   SEXP r_call_trace,
                   SEXP r_package_name,
