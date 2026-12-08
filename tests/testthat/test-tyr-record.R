@@ -135,7 +135,8 @@ test_that("base can be monitored, with the functions that contractr calls", {
         "#| base::formals : (fun: any?, envir: any?) -> any",
         "#| base::ifelse : (test: any, yes: any, no: any) -> any",
         "#| base::which : (x: any, arr.ind: any?, useNames: any?) -> any",
-        "#| base::match : (x: any, table: any, nomatch: any?, incomparables: any?) -> any"),
+        "#| base::match : (x: any, table: any, nomatch: any?, incomparables: any?) -> any",
+        "#| base::Recall : (...: any) -> any"),
         decl)
     rows <- callr::r(function(decl) {
         library(contractr)
@@ -145,8 +146,12 @@ test_that("base can be monitored, with the functions that contractr calls", {
         paste0("a", "b")
         identical(1, 1)
         paste0("a", "b")
+        ## A forced promise can hold its value unboxed (R >= 4.5).
+        fib <- function(n) if (n <= 2) 1 else Recall(n - 1) + Recall(n - 2)
+        stopifnot(fib(10) == 55)
         get_contracts()
     }, args = list(decl = decl), libpath = .libPaths())
-    expect_setequal(unique(rows$function_name), c("paste0", "identical"))
+    expect_setequal(unique(rows$function_name), c("paste0", "identical", "Recall"))
+    expect_equal(rows$n[rows$function_name == "Recall" & rows$parameter_position == -1L], 108)
     expect_equal(rows$n[rows$function_name == "paste0" & rows$parameter_position == -1L], 2)
 })
