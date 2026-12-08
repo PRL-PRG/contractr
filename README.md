@@ -86,6 +86,17 @@ A violation message shows the call site, the arguments and the blame:
   `"warning"`.
 - `contractr.autoinject`: the packages that contractr monitors automatically
   (see the next section).
+- `contractr.tyr.mode`: `"check"` (the default) checks each call. `"record"`
+  sends no query to rstt: it records the type of each forced argument
+  (`absent` if the call did not supply it) and of the result, one row per
+  position. Equal calls are recorded once, with their number in the column
+  `n` of `get_contracts()`.
+- `contractr.tyr.widen_lists`: `TRUE` gives `any` to the elements of a large
+  list beyond some limits, so that its type stays small. The default is
+  `FALSE`.
+
+contractr reads the two `contractr.tyr.*` options when it inserts the
+contracts.
 
 ## Packages that supply their types
 
