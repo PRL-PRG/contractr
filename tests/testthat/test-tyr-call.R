@@ -26,6 +26,8 @@ test_that("observations contain their value", {
     expect_equal(tyr_infer_type(TRUE), "^LGL1<> with {  }")
     expect_equal(tyr_infer_type(function(x) x), "empty -> any")
     expect_equal(tyr_infer_type(as.raw(1:2)), "(RAW \\ RAW1)<> with {  }")
+    dll <- getLoadedDLLs()[["base"]][["handle"]]
+    expect_equal(tyr_infer_type(dll), "externalptr<DLLHandle> with {  }")
 })
 
 test_that("the oracle answers, and remembers", {

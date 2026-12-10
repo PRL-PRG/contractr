@@ -61,10 +61,17 @@ extern SEXP Rf_findVarInFrame(SEXP rho, SEXP symbol);
 #define contractr_PREXPR(prom) CDR(prom)
 
 /* --- Promise value --------------------------------------------------------
- * `PRVALUE()` is not public. The value slot (`u.promsxp.value`) is an alias of
- * the CAR of the cons cell. It is `R_UnboundValue` until R forces the promise.
- * contractr only reads this slot. It does not force promises itself. */
-#define contractr_PRVALUE(prom) CAR(prom)
+ * `PRVALUE()` is not in the public headers, but libR exports it. Since R 4.5,
+ * a forced promise can hold a scalar value unboxed, and reading the value slot
+ * with `CAR()` then fails ("bad binding access"); `PRVALUE()` boxes it. The
+ * value is `R_UnboundValue` until R forces the promise. contractr does not
+ * force promises itself. */
+#ifdef __cplusplus
+extern "C" SEXP PRVALUE(SEXP x);
+#else
+extern SEXP PRVALUE(SEXP x);
+#endif
+#define contractr_PRVALUE(prom) PRVALUE(prom)
 
 /* --- Promise environment --------------------------------------------------
  * The public headers do not declare `PRENV()`. The environment slot of a

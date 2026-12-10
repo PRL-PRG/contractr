@@ -101,6 +101,7 @@ struct Slot {
     std::string state;
     std::string type;  /* The type, if the state is "typed" */
     SEXP promise;      /* The promise, if the state is "unforced" */
+    int position;      /* The index of the formal (all elements of `...` share it) */
 };
 
 /* Sets the fields of `slot` from the binding `value`. If the binding is a
@@ -169,6 +170,14 @@ SEXP strings(const std::vector<Slot>& slots,
     return result;
 }
 
+SEXP integers(const std::vector<Slot>& slots, int Slot::*field) {
+    SEXP result = PROTECT(Rf_allocVector(INTSXP, slots.size()));
+    for (std::size_t i = 0; i < slots.size(); ++i)
+        INTEGER(result)[i] = slots[i].*field;
+    UNPROTECT(1);
+    return result;
+}
+
 SEXP sexps(const std::vector<Slot>& slots, SEXP Slot::*field) {
     SEXP result = PROTECT(Rf_allocVector(VECSXP, slots.size()));
     for (std::size_t i = 0; i < slots.size(); ++i)
@@ -190,7 +199,7 @@ SEXP r_tyr_contracts_enabled() {
 /* Makes one slot for each formal of `fun` and one slot for each element of
  * `...`. It reads the bindings in the frame `rho` of the call that started (see
  * `inspect()`). Returns a list of parallel vectors: `label`, `kind`, `state`,
- * `type` and `promise`. */
+ * `type`, `promise` and `position`. */
 SEXP r_tyr_args(SEXP fun, SEXP rho) {
     if (TYPEOF(fun) != CLOSXP)
         Rf_error("fun must be a closure");
@@ -202,9 +211,11 @@ SEXP r_tyr_args(SEXP fun, SEXP rho) {
     std::vector<Slot> slots;
 
     bool after_dots = false;
+    int position = -1;
     for (SEXP params = contractr_FORMALS(fun); params != R_NilValue;
          params = CDR(params)) {
         SEXP sym = TAG(params);
+        ++position;
 
         if (sym == R_DotsSymbol) {
             after_dots = true;
@@ -216,6 +227,7 @@ SEXP r_tyr_args(SEXP fun, SEXP rho) {
                 slot.label =
                     TAG(cell) == R_NilValue ? "" : CHAR(PRINTNAME(TAG(cell)));
                 slot.kind = "dots";
+                slot.position = position;
                 inspect(slot, CAR(cell), rho,
                         [cell](SEXP promise) { SETCAR(cell, promise); });
                 slots.push_back(slot);
@@ -226,6 +238,7 @@ SEXP r_tyr_args(SEXP fun, SEXP rho) {
         Slot slot;
         slot.label = CHAR(PRINTNAME(sym));
         slot.kind = after_dots ? "post" : "pre";
+        slot.position = position;
         inspect(slot, frame_binding(rho, sym), rho,
                 [rho, sym](SEXP promise) { Rf_defineVar(sym, promise, rho); });
         slots.push_back(slot);
@@ -235,9 +248,11 @@ SEXP r_tyr_args(SEXP fun, SEXP rho) {
                                        PROTECT(strings(slots, &Slot::kind, false)),
                                        PROTECT(strings(slots, &Slot::state, false)),
                                        PROTECT(strings(slots, &Slot::type, true)),
-                                       PROTECT(sexps(slots, &Slot::promise))},
-                                      {"label", "kind", "state", "type", "promise"}));
-    UNPROTECT(6);
+                                       PROTECT(sexps(slots, &Slot::promise)),
+                                       PROTECT(integers(slots, &Slot::position))},
+                                      {"label", "kind", "state", "type", "promise",
+                                       "position"}));
+    UNPROTECT(7);
     return result;
 }
 

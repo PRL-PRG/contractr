@@ -159,6 +159,13 @@ tyr_call_declaration <- function(package_name, function_name) {
 ## ------------------------------------------------------------- injection ---
 
 tyr_insert_call_contracts <- function(package_name, filepath) {
+    tyr_configure()
+    ## No call is monitored during the insertion: when the package is base,
+    ## this code calls the functions it has already instrumented.
+    .Call(C_disable_contracts)
+    on.exit(.Call(C_reinstate_contract_status), add = TRUE)
+    .Call(C_tyr_reset)
+
     declared <- tyr_import_calls(package_name, filepath)
     done <- character(0)
     rows <- list()
@@ -196,20 +203,63 @@ tyr_insert_call_contracts <- function(package_name, filepath) {
     invisible(if (length(rows)) do.call(rbind, rows) else NULL)
 }
 
+## Reads the options of the monitoring (see `insert_tyr_contract()`).
+tyr_configure <- function() {
+    mode <- getOption("contractr.tyr.mode", "check")
+    if (!(identical(mode, "check") || identical(mode, "record")))
+        stop("contractr.tyr.mode should be \"check\" or \"record\", not ", deparse(mode))
+    .state$tyr_mode <- mode
+    .Call(C_tyr_configure, identical(mode, "record"))
+    .Call(C_tyr_widen_lists, isTRUE(getOption("contractr.tyr.widen_lists", FALSE)))
+    invisible(mode)
+}
+
+## The code injected into a monitored function. Until it enters contractr
+## (`tyr_enter`), it uses only primitives: when the package is base, the
+## closures it would call are monitored too. `tyr_call_enter` and
+## `tyr_call_exit` leave contractr when they return. The routines are named as
+## strings, so that the body still deparses to R code that parses.
+tyr_entry_code <- function(pkg_name, fun_name, exit_code) {
+    substitute({
+        .contractr__call <- NULL
+        on.exit(EXIT, add = TRUE, after = FALSE)
+        if (.Call("tyr_enter", PACKAGE = "contractr"))
+            .contractr__call <- contractr:::tyr_call_enter(PKG, NAME, sys.function(), environment())
+    }, list(PKG = pkg_name, NAME = fun_name, EXIT = exit_code))
+}
+
+tyr_exit_code <- function() {
+    quote(if (!is.null(.contractr__call) && .Call("tyr_enter", PACKAGE = "contractr"))
+        contractr:::tyr_call_exit(environment(), returnValue(contractr:::.no_retval_marker)))  # nolint
+}
+
+## Registers the exit code again after each `on.exit()` of the function that
+## can replace or remove it (`add` is not `TRUE`), so that such a call keeps
+## its meaning. Nested functions have their own handlers.
+tyr_keep_exit_code <- function(expr, exit_code) {
+    if (!is.call(expr)) return(expr)
+    head <- expr[[1L]]
+    if (identical(head, quote(`function`))) return(expr)
+    if (identical(head, quote(on.exit))) {
+        m <- match.call(function(expr = NULL, add = FALSE, after = TRUE) NULL, expr)
+        if (isTRUE(m$add)) return(expr)
+        return(call("{", expr, call("on.exit", exit_code, add = TRUE, after = FALSE)))
+    }
+    for (i in seq_along(expr)[-1L]) {
+        if (is.call(expr[[i]])) expr[[i]] <- tyr_keep_exit_code(expr[[i]], exit_code)
+    }
+    expr
+}
+
 tyr_inject_call <- function(fun, fun_name, pkg_name, env) {
     id <- injectr:::sexp_address(fun)
     old <- injectr:::create_duplicate(fun)
-    ## `inject_code()` substitutes its argument. Thus, give it a variable that
-    ## contains the code.
-    entry <- substitute(
-        .contractr__call <- contractr:::tyr_call_enter(PKG, NAME, sys.function(), environment()),
-        list(PKG = pkg_name, NAME = fun_name))
-    injectr::inject_code(entry, fun)
-    exit <- quote({
-        .contractr__retval__ <- returnValue(contractr:::.no_retval_marker)  # nolint
-        contractr:::tyr_call_exit(environment(), .contractr__retval__)
-    })
-    injectr::inject_code(exit, fun, where = "onexit")
+    exit <- tyr_exit_code()
+    ## `{` as a value: a package can define its own `{`.
+    body <- as.call(list(.Primitive("{"), tyr_entry_code(pkg_name, fun_name, exit),
+                         tyr_keep_exit_code(body(fun), exit)))
+    ## In place: all references to the closure get the new body.
+    injectr:::reassign_function_body(fun, body)
     add_injected_function(id, list(env = env, pkg_name = pkg_name,
                                    fun_name = fun_name, new = fun, old = old))
     TRUE
@@ -221,6 +271,7 @@ tyr_inject_call <- function(fun, fun_name, pkg_name, env) {
 ## environment. Returns `NULL` if contracts are off or if the function has no
 ## declaration.
 tyr_call_enter <- function(pkg, name, fun, rho) {
+    on.exit(.Call(C_tyr_leave))
     if (!.Call(C_tyr_contracts_enabled)) return(NULL)
     decl <- tyr_call_declaration(pkg, name)
     if (is.null(decl)) return(NULL)
@@ -230,8 +281,9 @@ tyr_call_enter <- function(pkg, name, fun, rho) {
     call$name <- name
     call$decl <- decl
     call$id <- as.integer(get_next_call_id())
-    call$site <- tyr_call_site(rho)
+    call$site <- tyr_call_site(rho, sys.parent())
     call$exited <- FALSE
+    call$fun <- fun
 
     slots <- .Call(C_tyr_args, fun, rho)
     call$labels <- slots$label
@@ -239,6 +291,7 @@ tyr_call_enter <- function(pkg, name, fun, rho) {
     call$state <- slots$state
     call$types <- slots$type
     call$promises <- slots$promise
+    call$positions <- slots$position
     ## rstt cannot read some names, for example a `...` element with the name
     ## "my arg". A name of this type makes all queries about the call incorrect.
     call$renderable <- all(tyr_label_ok(call$labels[call$labels != ""]))
@@ -249,12 +302,13 @@ tyr_call_enter <- function(pkg, name, fun, rho) {
 ## examines the return value. `retval` is `.no_retval_marker` if the call did
 ## not return.
 tyr_call_exit <- function(frame, retval) {
+    on.exit(.Call(C_tyr_leave))
     call <- get0(".contractr__call", envir = frame, inherits = FALSE)
     if (!is.environment(call) || call$exited) return(invisible())
     call$exited <- TRUE
     if (!.Call(C_tyr_contracts_enabled)) return(invisible())
     .Call(C_disable_contracts)
-    on.exit(.Call(C_reinstate_contract_status))
+    on.exit(.Call(C_reinstate_contract_status), add = TRUE)
 
     decl <- call$decl
     returned <- !identical(retval, .no_retval_marker)
@@ -268,6 +322,7 @@ tyr_call_exit <- function(frame, retval) {
         }
     }
     actual_ret <- if (returned) .Call(C_tyr_infer_type, retval) else NA_character_
+    if (identical(.state$tyr_mode, "record")) return(tyr_call_record(call, actual_ret))
     tyr_log(1, cli::style_bold("call %d: %s::%s%s"), call$id, call$pkg, call$name,
             if (is.na(call$site)) "" else paste0(" at ", call$site))
 
@@ -329,6 +384,35 @@ tyr_call_exit <- function(frame, retval) {
     tyr_record(call, -1L, "", actual_ret, decl$type, verdict,
                blame = if (verdict == "violation") "callee" else NA_character_)
     if (verdict == "violation") tyr_raise(tyr_return_message(call, actual_ret))
+    invisible()
+}
+
+## In the "record" mode: one row for each formal that the call supplied and R
+## forced (its type), or that the call did not supply (`absent`), and for the
+## result. An argument that R did not force has no row. The elements of `...`
+## have one row at its position: `absent` if there are none, `null` if not.
+tyr_call_record <- function(call, actual_ret) {
+    keep <- call$kinds != "dots" & call$state != "unforced"
+    positions <- call$positions[keep]
+    labels <- call$labels[keep]
+    actual <- ifelse(call$state[keep] == "absent", "absent", call$types[keep])
+    dots <- call$positions[call$kinds == "dots"]
+    if (length(dots)) {
+        positions <- c(positions, dots[[1L]])
+        labels <- c(labels, "...")
+        actual <- c(actual, "null")
+    } else if ("..." %in% names(formals(call$fun))) {
+        positions <- c(positions, match("...", names(formals(call$fun))) - 1L)
+        labels <- c(labels, "...")
+        actual <- c(actual, "absent")
+    }
+    if (!is.na(actual_ret)) {
+        positions <- c(positions, -1L)
+        labels <- c(labels, "")
+        actual <- c(actual, actual_ret)
+    }
+    .Call(C_tyr_record_observed, call$id, call$site, call$pkg, call$name,
+          as.integer(positions), as.character(labels), as.character(actual))
     invisible()
 }
 

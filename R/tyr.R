@@ -17,21 +17,23 @@ tyr_infer_type <- function(value) {
 }
 
 ## Returns the place of the monitored call in the source, as `file:line`.
-## `rho` is the frame of the monitored call. The search starts at the call of
-## this frame and goes down the stack. The first call that has a source
-## reference gives the place. Usually, that call is the call of the monitored
-## function. The search does not examine the calls above `rho`. These are the
-## calls of contractr, which have source references if R keeps the source of
+## `rho` is the frame of the monitored call, and `top` its number if the caller
+## knows it (faster). The search starts at the call of this frame and goes down
+## the stack. The first call that has a
+## source reference gives the place. Usually, that call is the call of the
+## monitored function. The search does not examine the calls above `top`. These
+## are the calls of contractr, which have source references if R keeps the source of
 ## contractr.
 ##
 ## When test or example code calls the function, the place is a line of that
 ## code. When a function of the package calls it, the place is a line of the
 ## package sources. Returns `NA` if R parsed no code with `keep.source`,
 ## because then no call has a source reference.
-tyr_call_site <- function(rho) {
+tyr_call_site <- function(rho, top = NULL) {
     calls <- sys.calls()
-    top <- Position(function(frame) identical(frame, rho), sys.frames(), right = TRUE)
-    if (is.na(top)) return(NA_character_)
+    if (is.null(top))
+        top <- Position(function(frame) identical(frame, rho), sys.frames(), right = TRUE)
+    if (is.na(top) || top < 1L || top > length(calls)) return(NA_character_)
     for (i in rev(seq_len(top))) {
         ref <- attr(calls[[i]], "srcref")
         if (is.null(ref)) next
@@ -117,6 +119,18 @@ tyr_targets <- function(package_name) {
 #' each monitored function with its type, and the checks of each call. With
 #' `options(contractr.verbose = 2)`, the log also shows each rstt query and its
 #' result.
+#'
+#' Two options, read when the contracts are inserted, change the monitoring:
+#'
+#' - `contractr.tyr.mode`: `"check"` (the default) checks each call as above.
+#'   `"record"` sends no query. It records, for each call, the type of each
+#'   argument that R forced (`absent` for an argument that the call did not
+#'   supply) and of the result, one row per parameter position (from 0; -1 for
+#'   the result). Equal calls (same function, call site and types) are recorded
+#'   once, and [get_contracts()] gives their number in a column `n`.
+#' - `contractr.tyr.widen_lists`: `TRUE` limits the description of large
+#'   lists. The elements beyond the limits get `any`, so that the types stay
+#'   small. The default is `FALSE`.
 #'
 #' @param package_name The name of a loaded package.
 #' @param filepath The file of declarations. The default is the `TYR` file of
