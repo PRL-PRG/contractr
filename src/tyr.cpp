@@ -235,7 +235,8 @@ std::string infer(SEXP value, int depth) {
          * `<formula, ...>`. */
         return decorate(value, "lang", false, depth);
     case EXTPTRSXP:
-        return "externalptr(any)";
+        /* The class of a pointer tells what it points to (`DLLHandle`). */
+        return decorate(value, "externalptr", false, depth);
     case LGLSXP:
     case INTSXP:
     case REALSXP:
